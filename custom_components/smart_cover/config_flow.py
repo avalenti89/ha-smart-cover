@@ -14,6 +14,7 @@ from .const import (
     ALL_WEATHER_CONDITIONS,
     CONF_AUTO_RECALIBRATE_ON_RESTART,
     CONF_CLOSED_POSITION_OFFSET,
+    CONF_HALFWAY_OPENING,
     CONF_MANUAL_WEATHER_CONDITION,
     CONF_NOTIFY_PERSISTENT,
     CONF_PRESETS,
@@ -32,6 +33,7 @@ from .const import (
     CONF_WINDOW_SENSOR,
     DEFAULT_AUTO_RECALIBRATE_ON_RESTART,
     DEFAULT_CLOSED_POSITION_OFFSET,
+    DEFAULT_HALFWAY_OPENING,
     DEFAULT_MANUAL_WEATHER_CONDITION,
     DEFAULT_NOTIFY_PERSISTENT,
     DEFAULT_PRESETS,
@@ -46,6 +48,8 @@ from .const import (
     DEFAULT_WINDOW_MANUAL,
     DOMAIN,
     MANUAL_CONDITION_SENSOR,
+    MAX_HALFWAY_OPENING,
+    MIN_HALFWAY_OPENING,
 )
 
 # Collapsible sections of the form (see _schema). Name and target_cover stay
@@ -157,6 +161,9 @@ def _description_placeholders(defaults: dict[str, Any] | None = None) -> dict[st
         ),
         "current_closed_position_offset": _hint(
             defaults.get(CONF_CLOSED_POSITION_OFFSET, DEFAULT_CLOSED_POSITION_OFFSET)
+        ),
+        "current_halfway_opening": _hint(
+            defaults.get(CONF_HALFWAY_OPENING, DEFAULT_HALFWAY_OPENING)
         ),
         "current_presets": _hint(
             _presets_text(defaults.get(CONF_PRESETS, DEFAULT_PRESETS))
@@ -311,6 +318,18 @@ def _schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
         ): selector.NumberSelector(
             selector.NumberSelectorConfig(
                 min=0, max=50, mode=selector.NumberSelectorMode.SLIDER
+            )
+        ),
+        vol.Optional(
+            CONF_HALFWAY_OPENING,
+            default=defaults.get(CONF_HALFWAY_OPENING, DEFAULT_HALFWAY_OPENING),
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=MIN_HALFWAY_OPENING,
+                max=MAX_HALFWAY_OPENING,
+                step=1,
+                unit_of_measurement="%",
+                mode=selector.NumberSelectorMode.BOX,
             )
         ),
         vol.Optional(

@@ -22,6 +22,7 @@ LEGACY_CONF_VASISTAS_POSITION_LIMIT = "vasistas_position_limit"
 # the card's buttons) and the window/tilt sensors are ignored.
 CONF_WINDOW_MANUAL = "window_manual"
 CONF_CLOSED_POSITION_OFFSET = "closed_position_offset"
+CONF_HALFWAY_OPENING = "halfway_opening"
 CONF_PRESETS = "presets"
 CONF_WINDOW_DEBOUNCE = "window_debounce"
 CONF_AUTO_RECALIBRATE_ON_RESTART = "auto_recalibrate_on_restart"
@@ -110,6 +111,12 @@ DEFAULT_RAIN_POSITION_LIMIT = 15
 DEFAULT_TILTED_POSITION_LIMIT = 40
 # 0 = no calibration, i.e. identical to raw target_cover behaviour.
 DEFAULT_CLOSED_POSITION_OFFSET = 0
+# Real opening (%) measured with the cover sent to 50% while uncorrected.
+# 50 = the shutter moves at a constant speed, no correction. The bounds keep
+# the travel curve built on it (see entity.py) monotonic.
+DEFAULT_HALFWAY_OPENING = 50
+MIN_HALFWAY_OPENING = 25
+MAX_HALFWAY_OPENING = 75
 # Preset percentages offered as quick-access buttons, both on the
 # Lovelace card (unless the card config overrides them) and as this
 # entity's own "presets" attribute.

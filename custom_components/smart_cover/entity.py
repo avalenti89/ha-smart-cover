@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
+from math import sqrt
 from typing import Any
 
 import homeassistant.util.dt as dt_util
@@ -42,6 +43,7 @@ from homeassistant.helpers.start import async_at_start
 from .const import (
     CONF_AUTO_RECALIBRATE_ON_RESTART,
     CONF_CLOSED_POSITION_OFFSET,
+    CONF_HALFWAY_OPENING,
     CONF_MANUAL_WEATHER_CONDITION,
     CONF_PRESETS,
     CONF_RAIN_POSITION_LIMIT,
@@ -52,6 +54,7 @@ from .const import (
     CONF_WEATHER_ENTITY,
     DEFAULT_AUTO_RECALIBRATE_ON_RESTART,
     DEFAULT_CLOSED_POSITION_OFFSET,
+    DEFAULT_HALFWAY_OPENING,
     DEFAULT_MANUAL_WEATHER_CONDITION,
     DEFAULT_PRESETS,
     DEFAULT_RAIN_POSITION_LIMIT,
@@ -126,6 +129,13 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
         self._closed_position_offset: int = int(
             data.get(CONF_CLOSED_POSITION_OFFSET, DEFAULT_CLOSED_POSITION_OFFSET)
         )
+        # Bend of the travel curve, 0 = constant speed: see
+        # _calibrated_to_raw.
+        self._travel_bend: float = 4 * (
+            0.5 - int(data.get(CONF_HALFWAY_OPENING, DEFAULT_HALFWAY_OPENING)) / 100
+        )
+        # Last calibrated position commanded, see _sync_from_target.
+        self._last_commanded_position: int | None = None
         self._presets: list[int] = list(data.get(CONF_PRESETS) or DEFAULT_PRESETS)
         self._auto_recalibrate_on_restart: bool = bool(
             data.get(
@@ -333,6 +343,9 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
             pending = attrs.get("pending_requested_position")
             if isinstance(pending, int):
                 self._pending_requested_position = pending
+            restored = attrs.get(ATTR_CURRENT_POSITION)
+            if isinstance(restored, int):
+                self._last_commanded_position = restored
 
         self._sync_from_target()
 
@@ -429,9 +442,17 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
             self._attr_current_cover_position = None
         else:
             self._raw_position = int(position)
-            self._attr_current_cover_position = self._raw_to_calibrated(
-                self._raw_position
-            )
+            # Raw steps are whole numbers, so converting back can land a
+            # point off what was asked (30% read back as 29%), enough to
+            # trip a "below 30%" rule or a rain cap. While the motor is
+            # where the last command sent it, report the position asked.
+            last = self._last_commanded_position
+            if last is not None and self._raw_position == self._calibrated_to_raw(last):
+                self._attr_current_cover_position = last
+            else:
+                self._attr_current_cover_position = self._raw_to_calibrated(
+                    self._raw_position
+                )
         self._attr_is_closed = state.state == "closed"
 
     # ------------------------------------------------------------------
@@ -451,6 +472,18 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
     #   calibrated   0 -> raw = offset          (fully down)
     #   calibrated 100 -> raw = 100             (fully open)
     #   calibrated  50 -> raw = offset + 45     (halfway, offset 10)
+    #
+    # That is for a shutter moving at constant speed. A real one is faster
+    # near the top, where the roll is thicker, while the motor's position
+    # is just elapsed time: at half the time it is already well past half
+    # the window. halfway_opening is the real opening measured there, and
+    # bends the scale through that point. With u the 0-1 share of the raw
+    # range above the seal and y the real 0-1 opening:
+    #
+    #   y = (1 - bend) * u + bend * u^2,   bend = 4 * (0.5 - halfway)
+    #
+    # Both ends stay put (0 -> 0, 1 -> 1), the seal is untouched, and
+    # halfway_opening 50 gives bend 0: the plain linear scale above.
     #
     # The recalibration cycle's exact-position restore and
     # close_completely work in RAW terms and bypass these conversions;
@@ -475,7 +508,13 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
         span = self._calibrated_span
         if span <= 0:
             return 100
-        raw = self._closed_position_offset + calibrated * span / 100
+        bend = self._travel_bend
+        travel = calibrated / 100
+        if bend:
+            # Inverse of the curve above, solved for u.
+            linear = 1 - bend
+            travel = (sqrt(linear**2 + 4 * bend * travel) - linear) / (2 * bend)
+        raw = self._closed_position_offset + travel * span
         return max(self._closed_position_offset, min(100, round(raw)))
 
     def _raw_to_calibrated(self, raw: int) -> int:
@@ -487,7 +526,9 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
         span = self._calibrated_span
         if span <= 0:
             return 0
-        calibrated = (raw - self._closed_position_offset) * 100 / span
+        travel = max(0.0, (raw - self._closed_position_offset) / span)
+        bend = self._travel_bend
+        calibrated = 100 * ((1 - bend) * travel + bend * travel**2)
         return max(0, min(100, round(calibrated)))
 
     # ------------------------------------------------------------------
@@ -740,6 +781,7 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
     async def _async_set_calibrated_position(self, calibrated_position: int) -> None:
         """Command target_cover in this entity's calibrated scale — what
         a person or a generic automation targeting cover.my_shutter means."""
+        self._last_commanded_position = calibrated_position
         await self._async_set_raw_position(
             self._calibrated_to_raw(calibrated_position)
         )

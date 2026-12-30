@@ -82,11 +82,12 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
     value: 50% is half the shutter's real travel on every cover,
     whatever its offset; the conversion to the physical cover's raw
     scale happens here, once, via _async_set_calibrated_position. The
-    one deliberate exception is the recalibration cycle's own travel
-    extremes (0/100) and its unrequested restore, which stay RAW —
-    exercising the motor's true physical range, and returning to
-    exactly where it physically was, has nothing to do with the
-    calibration offset. See _async_set_raw_position for that path."""
+    one deliberate exception is the recalibration cycle: its extremes
+    are plain close_cover/open_cover on target_cover, so the motor
+    runs into its physical end-stops (see _async_drive_target), and
+    its unrequested restore stays RAW — returning to exactly where it
+    physically was has nothing to do with the calibration offset. See
+    _async_set_raw_position for that path."""
 
     _attr_should_poll = False
     _attr_device_class = CoverDeviceClass.SHADE
@@ -149,9 +150,8 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
         # _raw_to_calibrated/_calibrated_to_raw. _raw_position is the
         # literal, uncalibrated position reported by target_cover, used
         # for everything that must stay in absolute physical terms
-        # regardless of calibration: the rain limits, the
-        # recalibration cycle's travel extremes, and restoring the
-        # exact pre-cycle position afterwards.
+        # regardless of calibration: the rain limits and restoring the
+        # exact pre-cycle position after a recalibration.
         self._raw_position: int | None = None
         self._attr_current_cover_position: int | None = None
         self._attr_is_closed: bool | None = None
@@ -452,9 +452,10 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
     #   calibrated 100 -> raw = 100             (fully open)
     #   calibrated  50 -> raw = offset + 45     (halfway, offset 10)
     #
-    # The recalibration cycle's travel extremes and its exact-position
-    # restore, and close_completely, work in RAW terms and bypass these
-    # conversions — see _async_recalibration_cycle and
+    # The recalibration cycle's exact-position restore and
+    # close_completely work in RAW terms and bypass these conversions;
+    # the cycle's extremes use no position at all (plain close/open into
+    # the physical end-stops) — see _async_recalibration_cycle and
     # async_close_completely.
     # ------------------------------------------------------------------
 
@@ -714,6 +715,28 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
             context=self._context,
         )
 
+    async def _async_drive_target(self, service: str) -> None:
+        """Send target_cover a plain open_cover/close_cover: "run up" or
+        "run down", with no position attached.
+
+        This is what the recalibration cycle uses for its two extremes,
+        instead of set_cover_position 0/100. A time-based actuator (KNX
+        and the like) treats a position as "run for as long as my own
+        estimate says is left", so a wrong estimate also cuts the run
+        short: believing 5% while really at 80%, a "go to 0" runs for
+        two seconds and stops mid-window. A plain open/close is a move
+        command instead: the motor keeps going until its physical
+        end-stop halts it, and the actuator's estimate is reset there.
+        Same context forwarding as _async_set_raw_position.
+        """
+        await self.hass.services.async_call(
+            "cover",
+            service,
+            {"entity_id": self._target_cover},
+            blocking=True,
+            context=self._context,
+        )
+
     async def _async_set_calibrated_position(self, calibrated_position: int) -> None:
         """Command target_cover in this entity's calibrated scale — what
         a person or a generic automation targeting cover.my_shutter means."""
@@ -794,9 +817,19 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
     async def _async_recalibration_cycle(
         self, ignore_rain_limit: bool, restore_position: int | None = None
     ) -> None:
-        """The travel extremes (0/100) and the restore target are RAW:
-        the point is to exercise the motor's true physical travel
-        end-to-end (calibration is irrelevant to that). The rain limits
+        """The two extremes are a plain close_cover ("run down") and
+        open_cover ("run up") sent to target_cover, each followed by a
+        fixed wait of recalibration_step_seconds — NOT set_cover_position
+        0/100 (see _async_drive_target). The point is to reach the
+        PHYSICAL end-stops, not the ones target_cover's own estimate
+        believes in: a positional command lets a wrong estimate cut the
+        run short, so the estimate is never reset. Running down first
+        ends sealed against the bottom stop, running up then ends
+        against the top stop; from there the estimate starts over from a
+        real, known position.
+
+        The restore target is RAW (calibration is irrelevant to where
+        the cover physically was). The rain limits
         themselves are FINAL/calibrated values though (see
         _async_enforce_rain_limit), so the clamp check below converts
         between the two rather than comparing raw to calibrated
@@ -837,9 +870,9 @@ class SmartCoverEntity(CoverEntity, RestoreEntity):
                 final_raw_position = self._raw_position or 0
             else:
                 final_raw_position = self._calibrated_to_raw(restore_position)
-            await self._async_set_raw_position(0)
+            await self._async_drive_target("close_cover")
             await asyncio.sleep(self._recalibration_step_seconds)
-            await self._async_set_raw_position(100)
+            await self._async_drive_target("open_cover")
             await asyncio.sleep(self._recalibration_step_seconds)
             limit = None if ignore_rain_limit else self._active_position_limit
             if (

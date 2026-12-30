@@ -91,9 +91,11 @@ rain/window state.
   always means the same perceived position, whatever the offset is;
   the conversion to the physical cover's own raw scale happens
   automatically, in one place. The one deliberate exception is the
-  recalibration cycle's own travel extremes and its exact-position
-  restore, which stay in the physical cover's raw terms — exercising
-  the motor's true range has nothing to do with this calibration. Use
+  recalibration cycle: its extremes are plain "run down" / "run up"
+  commands (`close_cover` / `open_cover` on the physical cover, no
+  position attached), so the motor runs into its physical end-stops
+  even when the actuator's own position estimate is wrong, and its
+  exact-position restore stays in the physical cover's raw terms. Use
   the `close_completely` service to reach the true physical 0%
   (sealed) regardless of the offset.
 - Runtime toggles (`set_recalibration_enabled`,
